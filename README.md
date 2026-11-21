@@ -1,65 +1,67 @@
-# Text Adventure Engine
+# precursor-zork
 
-A classic text adventure (interactive fiction) engine for the [Precursor](https://precursor.dev) handheld, with a 6-room dungeon, items, verbs, and score tracking on the 336x536 monochrome 1-bit display.
+A small **original** text adventure for [Precursor](https://precursor.dev). Despite the repository name it is not Infocom's Zork: there is no Zork map, text or puzzles in it, only a six-room dungeon in the same genre ("Zork-like"). The menu entry is "Text Adventure".
 
-## Features
+## The game
 
-- **6-room dungeon** — Entrance Hall, Library, Armory, Throne Room, Dungeon, Tower
-- **7 collectible items** — Brass Key, Spellbook, Silver Sword, Crown, Gold Coins, Crystal Orb
-- **9 verbs** — LOOK, TAKE, DROP, EXAMINE, INVENTORY, SCORE, N/S/E/W/U/D, HELP, QUIT
-- **Score tracking** — +5 points per item collected
-- **Scrollable output** — Full command history with scroll-back
-- **Case-insensitive parser** — Partial name matching for items
+Explore a six-room castle, find four treasures (spellbook, crown, gold coins, crystal orb) and put them in the trophy case in the Entrance Hall to win.
 
-## Architecture
-
-- `world.rs` — Room/Item structs, 6-room dungeon builder, verb parser, game logic
-- `app.rs` — 2-state machine (Playing, Help), output scroll
-- `ui.rs` — Terminal-style output with command prompt
-- `main.rs` — Standard Xous event loop
-
-## Controls
-
-| Key | Action |
-|-----|--------|
-| Type | Enter command |
-| Enter | Execute command |
-| Up/Down | Scroll output |
-| Backspace | Delete character |
-| Menu (∴) | Quit |
+- Two puzzles: the trapdoor to the dungeon is locked until you carry the brass key; the stairs to the tower are choked with cobwebs you cut with the silver sword.
+- Score out of 75: 5 per treasure the first time it's picked up, 10 per treasure the first time it goes in the case, 10 for the trapdoor, 5 for the cobwebs. Dropping and retaking, or taking out and re-banking, does not score again.
+- Parser: lowercase, ignores articles (the, a, an), takes multi-word names and partial words (`take the brass key`, `x coins`, `put book in case`), and accepts `take all`.
+- The move counter only counts actions that did something.
+- After you win or `quit`, the game stays open: `restart` begins again, `restore` loads your save, F4 leaves.
 
 ## Commands
 
-| Command | Action |
-|---------|--------|
-| N/S/E/W/U/D | Move in direction |
-| LOOK | Describe current room |
-| TAKE item | Pick up an item |
-| DROP item | Put down an item |
-| EXAMINE item | Inspect an item |
-| INVENTORY | Show carried items |
-| SCORE | Show score and moves |
-| HELP | Show command list |
-| QUIT | End game |
+`N S E W U D` (or `go north`), `look`, `examine <thing>`, `take` / `drop <thing>`, `take all`, `put <thing> in case`, `unlock trapdoor [with key]`, `cut cobwebs [with sword]`, `inventory`, `score`, `help`, `save`, `restore`, `restart`, `quit`.
 
----
+## Keys
 
-## Development
+| Key | Action |
+|---|---|
+| Type, Left/Right | Edit the command line (60 characters max) |
+| Backspace | Delete a character |
+| Enter | Run the command |
+| Up/Down | Scroll the transcript |
+| F1 | Help text |
+| F2 / F3 | Save / restore (same as the `save` and `restore` commands) |
+| F4 | Leave the app (autosaves first) |
 
-This app was developed using the methodology described in [xous-dev-toolkit](https://github.com/tbcolby/xous-dev-toolkit) — an LLM-assisted approach to Precursor app development on macOS ARM64.
+Backspace edits the command line, so F4 is the exit on this screen. The menu key (centre of the D-pad) is consumed by Xous and never reaches the app.
 
----
+## Storage
+
+PDDB dictionary `zork`: `auto` is written when you leave, the app goes to the background, or you win, and is loaded on start; `slot1` is the `save` / `restore` slot. Both are versioned JSON, written only when the game changed. Data that can't be read or comes from a newer version is never overwritten, and a basis change doesn't replace a game that has unsaved progress.
+
+## Limitations
+
+- One map, six rooms, no NPCs, no light/dark, no verbs beyond those listed.
+- The transcript keeps the last 300 lines.
+- Input is the raw keyboard, not the IME line, so predictive input isn't used.
+- Layout (wrapping width, row count) hasn't been checked on a device. Renode capture not yet run: `capture.py` is written but not executed; verification so far is the hosted build, clippy, lint and host tests.
+
+## Building
+
+Builds inside a [xous-core](https://github.com/betrusted-io/xous-core) tree. With [xous-dev-toolkit](https://github.com/tbcolby/xous-dev-toolkit):
+
+```bash
+bin/integrate --xous-root ~/xous-core --grade ~/Dev/precursor/precursor-zork
+```
+
+Host tests alone: `cd core && cargo test`.
+
+## Layout
+
+```
+core/src/world.rs    rooms, items, exits, scoring constants
+core/src/game.rs     state, parser, verbs, save format
+core/src/view.rs     transcript wrapping and scrolling
+core/tests/play.rs   walkthrough, parser, save/restore tests
+src/main.rs, app.rs  GAM registration, key mapping, drawing, saving
+capture.py           Renode capture sequence (not yet run)
+```
 
 ## Author
 
-Made by Tyler Colby — [Colby's Data Movers, LLC](https://colbysdatamovers.com)
-
-Contact: [tyler@colbysdatamovers.com](mailto:tyler@colbysdatamovers.com) | [GitHub Issues](https://github.com/tbcolby/precursor-zork/issues)
-
----
-
-## License
-
-Licensed under the Apache License, Version 2.0.
-
-See [LICENSE](LICENSE) for the full text.
+Tyler Colby, [Colby's Data Movers, LLC](https://colbysdatamovers.com). Licensed under the Apache License, Version 2.0 (see [LICENSE](LICENSE)).

@@ -1,0 +1,14 @@
+{
+    "zork": {
+        "context_name": "Text Adventure",
+        "menu_name": {
+            "appmenu.zork": {
+                "en": "Text Adventure",
+                "en-tts": "Text Adventure",
+                "fr": "Text Adventure",
+                "ja": "Text Adventure",
+                "zh": "Text Adventure"
+            }
+        }
+    }
+}
