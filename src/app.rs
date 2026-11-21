@@ -1,93 +1,191 @@
-//! State machine for Text Adventure Engine.
-//! States: Playing, Help
+//! Input, saving and drawing for the text adventure. Rules live in `zork-core`.
 
-extern crate alloc;
-use alloc::string::String;
-use crate::world::World;
+use gam::GlyphStyle;
+use precursor_appkit::keys::Key;
+use precursor_appkit::screen::{Screen, MARGIN};
+use precursor_appkit::store::Store;
+use zork_core::world::max_score;
+use zork_core::{view, Game, Request, Saved, TextField, MAX_INPUT_CHARS, SAVE_VERSION};
 
-const KEY_ENTER: char = '\u{000D}';
-const KEY_BACKSPACE: char = '\u{0008}';
-const KEY_MENU: char = '\u{2234}';
-const KEY_UP: char = '\u{F700}';
-const KEY_DOWN: char = '\u{F701}';
+/// Autosave: loaded at start, written when the app leaves or goes to the background.
+const AUTO_KEY: &str = "auto";
+/// Written only by the SAVE command, read only by RESTORE.
+const SLOT_KEY: &str = "slot1";
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum AppState { Playing, Help }
-
-pub struct ZorkApp {
-    pub state: AppState,
-    pub needs_redraw: bool,
-    pub world: World,
-    pub input: String,
-    pub output_scroll: usize,
+#[derive(PartialEq, Eq)]
+pub enum Action {
+    Stay,
+    Leave,
 }
 
-impl ZorkApp {
-    pub fn new() -> Self {
-        Self {
-            state: AppState::Playing,
-            needs_redraw: true,
-            world: World::new(),
-            input: String::new(),
-            output_scroll: 0,
-        }
+pub struct App {
+    screen: Screen,
+    store: Store,
+    game: Game,
+    input: TextField,
+    scroll: usize,
+    /// Game changed since the last autosave.
+    dirty: bool,
+    /// The stored autosave couldn't be used; don't overwrite it.
+    auto_locked: bool,
+}
+
+fn usable(s: &Saved) -> bool { s.version <= SAVE_VERSION }
+
+impl App {
+    pub fn new(screen: Screen, store: Store) -> Self {
+        let mut app = Self {
+            screen,
+            store,
+            game: Game::new(),
+            input: TextField::with_max(MAX_INPUT_CHARS),
+            scroll: 0,
+            dirty: false,
+            auto_locked: false,
+        };
+        app.reload();
+        app
     }
 
-    /// Get the last N output lines for display.
-    pub fn visible_output(&self, max_lines: usize) -> &[String] {
-        let total = self.world.output.len();
-        if total <= max_lines {
-            &self.world.output
-        } else {
-            let start = if self.output_scroll > 0 {
-                total.saturating_sub(max_lines + self.output_scroll)
-            } else {
-                total - max_lines
-            };
-            let end = (start + max_lines).min(total);
-            &self.world.output[start..end]
-        }
-    }
+    pub fn screen(&self) -> &Screen { &self.screen }
 
-    pub fn handle_key(&mut self, key: char) -> bool {
-        self.needs_redraw = true;
-        match self.state {
-            AppState::Playing => self.key_playing(key),
-            AppState::Help => self.key_help(key),
+    /// Load the autosave at start-up. On a basis change, a game with unsaved
+    /// progress is kept; only an untouched game is replaced.
+    pub fn reload(&mut self) {
+        if self.dirty {
+            return;
         }
-    }
-
-    fn key_playing(&mut self, key: char) -> bool {
-        match key {
-            KEY_MENU => {
-                if self.world.game_over { return false; }
-                return false;
-            }
-            KEY_ENTER => {
-                if !self.input.is_empty() {
-                    let cmd = self.input.clone();
-                    self.input = String::new();
-                    self.output_scroll = 0;
-                    self.world.process_command(&cmd);
-                    if self.world.game_over { return false; }
+        self.auto_locked = false;
+        match self.store.load::<Saved>(AUTO_KEY) {
+            Ok(Some(s)) => match self.game.restore(&s) {
+                Ok(()) => self.scroll = 0,
+                Err(e) => {
+                    log::warn!("zork: autosave unusable: {:?}", e);
+                    self.auto_locked = true;
+                    self.game.say("Your autosave can't be read; it will not be overwritten.");
                 }
+            },
+            Ok(None) => {}
+            Err(e) => {
+                log::error!("zork: couldn't load autosave: {:?}", e.kind());
+                self.auto_locked = true;
+                self.game.say("Your autosave can't be read; it will not be overwritten.");
             }
-            KEY_BACKSPACE => { self.input.pop(); }
-            KEY_UP => { self.output_scroll += 1; }
-            KEY_DOWN => { if self.output_scroll > 0 { self.output_scroll -= 1; } }
-            c if c >= ' ' && c <= '~' => {
-                if self.input.len() < 40 { self.input.push(c); }
-            }
-            _ => {}
         }
-        true
+        self.draw();
     }
 
-    fn key_help(&mut self, key: char) -> bool {
-        match key {
-            KEY_MENU | KEY_ENTER => { self.state = AppState::Playing; }
+    fn autosave(&mut self) {
+        if !self.dirty || self.auto_locked {
+            return;
+        }
+        match self.store.save(AUTO_KEY, &self.game.to_saved()) {
+            Ok(()) => self.dirty = false,
+            Err(e) => log::error!("zork: autosave failed: {:?}", e.kind()),
+        }
+    }
+
+    fn manual_save(&mut self) {
+        // Never replace a save we can't read (corrupt, or from a newer version).
+        match self.store.load::<Saved>(SLOT_KEY) {
+            Err(_) => return self.game.say("The existing save can't be read; not overwriting it."),
+            Ok(Some(s)) if !usable(&s) => return self.game.say("The existing save is from a newer version; not overwriting it."),
             _ => {}
         }
-        true
+        match self.store.save(SLOT_KEY, &self.game.to_saved()) {
+            Ok(()) => self.game.say("Game saved."),
+            Err(e) => {
+                log::error!("zork: save failed: {:?}", e.kind());
+                self.game.say("Save failed.");
+            }
+        }
+    }
+
+    fn manual_restore(&mut self) {
+        match self.store.load::<Saved>(SLOT_KEY) {
+            Ok(Some(s)) => match self.game.restore(&s) {
+                Ok(()) => self.dirty = true,
+                Err(_) => self.game.say("That save can't be used."),
+            },
+            Ok(None) => self.game.say("No saved game."),
+            Err(e) => {
+                log::error!("zork: restore failed: {:?}", e.kind());
+                self.game.say("That save can't be read.");
+            }
+        }
+    }
+
+    fn run(&mut self, cmd: &str) {
+        let before = self.game.to_saved();
+        match self.game.step(cmd) {
+            Request::None => {}
+            Request::Save => self.manual_save(),
+            Request::Restore => self.manual_restore(),
+        }
+        if self.game.to_saved() != before {
+            self.dirty = true;
+        }
+        self.scroll = 0;
+        if self.game.end() == zork_core::End::Won {
+            self.autosave();
+        }
+    }
+
+    pub fn on_key(&mut self, key: Key) -> Action {
+        match key {
+            Key::F(4) => {
+                self.autosave();
+                return Action::Leave;
+            }
+            Key::F(1) => self.run("help"),
+            Key::F(2) => self.run("save"),
+            Key::F(3) => self.run("restore"),
+            Key::Enter => {
+                let cmd = self.input.take();
+                self.run(&cmd);
+            }
+            Key::Backspace => {
+                self.input.backspace();
+            }
+            Key::Left => self.input.left(),
+            Key::Right => self.input.right(),
+            Key::Up => self.scroll = self.scroll.saturating_add(1),
+            Key::Down => self.scroll = self.scroll.saturating_sub(1),
+            Key::Char(c) => {
+                self.input.insert(c);
+            }
+            Key::F(_) => {}
+        }
+        Action::Stay
+    }
+
+    pub fn on_foreground(&mut self) {
+        self.screen.refresh_size();
+        self.draw();
+    }
+
+    pub fn on_background(&mut self) { self.autosave(); }
+
+    pub fn draw(&mut self) {
+        let s = &self.screen;
+        s.clear();
+        let title = format!("{}  {}/{}", self.game.room_name(), self.game.score(), max_score());
+        let top = s.header(&title);
+        let bottom = s.footer("⏎ do  ↑↓ scroll  F1 help  F2 save  F3 load  F4 leave");
+        let lh = s.line_height(GlyphStyle::Small);
+        let input_y = bottom - lh;
+        let rows = ((input_y - top) / lh).max(1) as usize;
+        // Conservative width in characters for the Small font so GAM never re-wraps a line.
+        let cols = (((s.size().x - 2 * MARGIN) / 8).max(10)) as usize;
+        let (lines, applied) = view(self.game.transcript(), cols, rows, self.scroll);
+        self.scroll = applied;
+        let mut y = top;
+        for l in &lines {
+            s.text(y, GlyphStyle::Small, l);
+            y += lh;
+        }
+        let prompt = format!("> {}", self.input.display_with_cursor('_'));
+        s.text(input_y, GlyphStyle::Small, &prompt);
+        s.flush();
     }
 }
